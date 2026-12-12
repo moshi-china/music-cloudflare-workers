@@ -90,6 +90,41 @@ export async function parseSearchPage(html) {
 
 /* ---------- 原始成功版本的 JSON-LD 解析（恢复回来） ---------- */
 
+// 放在 higequ.js 顶部
+function pickName(value) {
+  if (!value) return undefined;
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const name = pickName(item);
+      if (name) return name;
+    }
+    return undefined;
+  }
+  return typeof value.name === "string" ? value.name : undefined;
+}
+
+function readJsonLd(html) {
+  const match = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i);
+  if (!match) return {};
+  try {
+    const data = JSON.parse(match[1]);
+    const root = data;
+    const graph = Array.isArray(root?.["@graph"]) ? root["@graph"] : [];
+    const candidates = graph.length ? graph : root ? [root] : [];
+    const recording = candidates.find((node) => node?.["@type"] === "MusicRecording");
+    if (!recording) return {};
+    return {
+      title: typeof recording["name"] === "string" ? recording["name"] : undefined,
+      // 用 pickName 兼容数组和对象的情况
+      artist: pickName(recording["byArtist"]),
+      album: pickName(recording["inAlbum"])
+    };
+  } catch {
+    return {};
+  }
+}
+
 function decodeHtmlEntities(text) {
   return text
     .replace(/&quot;/g, '"')
