@@ -1,9 +1,6 @@
-# music-cloudflare-workers
-
 # 🎵 音乐播放与下载 API (Cloudflare Workers 版)
 
 这是一个基于 **Cloudflare Workers** 构建的轻量级在线音乐搜索、试听与下载服务。通过反向代理和流式传输技术，完美实现了网页端直接搜索、获取带时间轴的歌词（LRC）、在线试听以及重命名下载。
-
 
 ## ✨ 核心功能
 
@@ -19,17 +16,55 @@
 
 ---
 
-## 🚀 部署指南 (一键部署)
+## 📁 项目结构
 
-无需服务器，无需复杂的构建工具，直接在 Cloudflare 控制台即可完成部署。
+本项目已经过工程化拆分，告别了单文件难以维护的问题：
 
-1. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/)。
-2. 导航至 **Workers & Pages**，点击 **创建应用程序 (Create application)** -> **创建 Worker**。
-3. 为你的 Worker 起个名字（例如 `music-api`），点击 **部署 (Deploy)**。
-4. 点击 **编辑代码 (Edit code)**，进入在线编辑器。
-5. **将编辑器内的所有默认代码删除**，直接将项目提供的完整 `index.js` (或 `index.ts`) 代码粘贴进去。
-6. 点击右上角的 **保存并部署 (Save and Deploy)**。
+```text
+music-cloudflare-workers/
+├── package.json         # 项目依赖与脚本
+├── wrangler.toml        # Cloudflare Workers 配置文件
+└── src/
+    ├── index.js         # Worker 入口，负责 API 路由分发
+    ├── page.html        # 前端网页 (HTML + CSS + JS)
+    ├── higequ.js        # 核心业务逻辑（抓取与 HTMLRewriter 解析）
+    └── util.js          # 工具函数（文件名处理、LRC 生成等）
+```
+
+---
+
+## 🚀 部署指南
+
+推荐使用 **Git 自动化部署**，修改代码后推送到 GitHub 即可自动更新线上服务。
+
+### 方法一：连接 Git 仓库（推荐，支持 CI/CD）
+
+1. 将本项目代码推送到你的 GitHub 仓库。
+2. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/)，进入 **Workers & Pages**。
+3. 点击 **创建应用程序 (Create application)** -> **连接到 Git (Connect to Git)**。
+4. 授权并选择你的仓库（如 `music-cloudflare-workers`）。
+5. 在设置页面进行如下配置：
+   - **构建命令 (Build command)**：留空（不需要编译）。
+   - **部署命令 (Deploy command)**：保持默认 `npx wrangler deploy`。
+6. 点击 **保存并部署 (Save and Deploy)**。
 7. 访问分配的 Worker 域名（例如 `https://music-api.xxx.workers.dev`）即可使用。
+
+### 方法二：使用 Wrangler CLI 本地部署
+
+如果你在本地开发，请确保已安装 Node.js：
+
+1. 克隆项目并安装依赖：
+   ```bash
+   npm install
+   ```
+2. 本地预览测试（运行在 `http://localhost:8787`）：
+   ```bash
+   npm run dev
+   ```
+3. 部署到 Cloudflare 线上：
+   ```bash
+   npm run deploy
+   ```
 
 ---
 
