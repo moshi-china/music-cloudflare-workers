@@ -1,6 +1,6 @@
 import PAGE from "./page.html";
 import { BASE_URL, UpstreamError, searchTracks, fetchTrack, BROWSER_HEADERS } from "./higequ.js";
-import { isRid, clampPage, safeFilename, musicFilename, audioExtension, contentDisposition } from "./util.js";
+import { isRid, clampPage, safeFilename, musicFilename, audioExtension, contentDisposition, buildLrc } from "./util.js";
 
 const CORS_HEADERS = {
   "access-control-allow-origin": "*",
@@ -12,6 +12,9 @@ const CORS_HEADERS = {
 const SEARCH_TTL_MS = 5 * 60000;
 const SONG_TTL_MS = 10 * 60000;
 const memoStore = new Map();
+
+// 🌟 全局缓存：存搜索结果里的歌手和专辑，用于给播放页补全
+const trackMetaCache = new Map();
 
 function memoize(key, ttlMs, load) {
   const now = Date.now();
@@ -47,17 +50,53 @@ async function handleSearch(url) {
   if (query.length > 100) return fail(400, "查询关键词太长了");
   const page = clampPage(url.searchParams.get("page"));
   const data = await memoize(`search:${query}:${page}`, SEARCH_TTL_MS, () => searchTracks(query, page));
+
+  // 🌟 存入全局缓存，清理 "专辑：" 前缀
+  for (const item of data.results) {
+    if (item.rid) {
+      let cleanAlbum = item.album || "";
+      cleanAlbum = cleanAlbum.replace(/^专辑[:：]\s*/, "").trim();
+      trackMetaCache.set(item.rid, { artist: item.artist, album: cleanAlbum });
+    }
+  }
+
   return json({ query, page, totalPages: data.totalPages, count: data.results.length, results: data.results }, { headers: { "cache-control": "public, max-age=300" } });
 }
 
 async function handleSong(url, rid) {
   const noCache = url.searchParams.get("nocache") === "1";
   const track = await getTrack(rid, noCache);
+  
+  // 🌟 如果播放页解析不到，用缓存补全
+  const cachedMeta = trackMetaCache.get(rid);
+  if (cachedMeta) {
+    let updated = false;
+    if (!track.artist && cachedMeta.artist) { track.artist = cachedMeta.artist; updated = true; }
+    if (!track.album && cachedMeta.album) { track.album = cachedMeta.album; updated = true; }
+    
+    // 重新生成包含 [al:专辑] 的歌词
+    if (updated && track.lyrics && track.lyrics.length > 0) {
+      track.lrc = buildLrc(track, track.lyrics);
+    }
+  }
+
   return json(track, { headers: { "cache-control": noCache ? "no-store" : "public, max-age=600" } });
 }
 
 async function handleLyrics(url, rid) {
-  const track = await getTrack(rid, url.searchParams.get("nocache") === "1");
+  // 复用 handleSong 的补全逻辑，保证下载的歌词里也有专辑
+  const noCache = url.searchParams.get("nocache") === "1";
+  const track = await getTrack(rid, noCache);
+  const cachedMeta = trackMetaCache.get(rid);
+  if (cachedMeta) {
+    let updated = false;
+    if (!track.artist && cachedMeta.artist) { track.artist = cachedMeta.artist; updated = true; }
+    if (!track.album && cachedMeta.album) { track.album = cachedMeta.album; updated = true; }
+    if (updated && track.lyrics && track.lyrics.length > 0) {
+      track.lrc = buildLrc(track, track.lyrics);
+    }
+  }
+
   const download = url.searchParams.get("download") === "1";
   const headers = new Headers({ "content-type": "text/plain; charset=utf-8", "access-control-allow-origin": "*", "cache-control": download ? "no-store" : "public, max-age=600" });
   if (download) headers.set("content-disposition", contentDisposition(`${musicFilename(track.title, track.artist) || `lyrics-${rid}`}.lrc`));
@@ -71,7 +110,16 @@ async function handleAudio(url, rid) {
 }
 
 async function handleDownload(request, url, rid) {
-  const track = await getTrack(rid, url.searchParams.get("nocache") === "1");
+  const noCache = url.searchParams.get("nocache") === "1";
+  const track = await getTrack(rid, noCache);
+  
+  // 🌟 同样补全信息，保证下载的文件名完整
+  const cachedMeta = trackMetaCache.get(rid);
+  if (cachedMeta) {
+    if (!track.artist && cachedMeta.artist) track.artist = cachedMeta.artist;
+    if (!track.album && cachedMeta.album) track.album = cachedMeta.album;
+  }
+
   if (!track.audioUrl) return fail(404, "没有可用的音频地址");
   
   const extension = audioExtension(track.audioUrl);
