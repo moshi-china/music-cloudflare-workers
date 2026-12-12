@@ -49,7 +49,11 @@ function clampPage(value) {
 }
 __name(clampPage, "clampPage");
 function safeFilename(name) {
-  const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim();
+  let cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim();
+  // 防止文件名过长导致下载失败
+  if (cleaned.length > 80) {
+    cleaned = cleaned.slice(0, 80).trim();
+  }
   return cleaned || "music";
 }
 __name(safeFilename, "safeFilename");
@@ -66,7 +70,8 @@ function audioExtension(url) {
 __name(audioExtension, "audioExtension");
 function contentDisposition(filename) {
   const ascii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+  const safeAscii = ascii.slice(0, 100); // 防止请求头过长
+  return `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 __name(contentDisposition, "contentDisposition");
 
@@ -110,13 +115,13 @@ async function fetchHtml(url, referer, timeoutMs = 2e4) {
       signal: controller.signal
     });
     if (!response.ok) {
-      throw new UpstreamError(`\u4E0A\u6E38\u9875\u9762\u8FD4\u56DE HTTP ${response.status}`, 502);
+      throw new UpstreamError(`上游页面返回 HTTP ${response.status}`, 502);
     }
     return await response.text();
   } catch (error) {
     if (error instanceof UpstreamError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
-    throw new UpstreamError(`\u8BF7\u6C42\u4E0A\u6E38\u5931\u8D25\uFF1A${reason}`, 504);
+    throw new UpstreamError(`请求上游失败：${reason}`, 504);
   } finally {
     clearTimeout(timer);
   }
@@ -287,7 +292,7 @@ var PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hi\u6B4C\u66F2 \xB7 Cloudflare Worker</title>
+<title>音乐</title>
 <style>
   :root {
     color-scheme: dark;
@@ -302,14 +307,13 @@ var PAGE = `<!doctype html>
   body {
     margin: 0;
     min-height: 100vh;
-    padding: 32px 16px 64px;
+    padding: 32px 16px 80px; /* 底部预留悬浮条空间 */
     font: 15px/1.6 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     color: var(--text);
     background: radial-gradient(1200px 600px at 50% -10%, #1b2750 0%, var(--bg) 55%) fixed;
   }
   main { width: min(880px, 100%); margin: 0 auto; }
-  h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: .5px; }
-  .sub { margin: 0 0 24px; color: var(--dim); font-size: 13px; }
+  h1 { margin: 0 0 18px; font-size: 26px; letter-spacing: .5px; }
   form { display: flex; gap: 8px; }
   input {
     flex: 1; min-width: 0; padding: 12px 14px; border-radius: 10px;
@@ -322,17 +326,49 @@ var PAGE = `<!doctype html>
     text-decoration: none; display: inline-block; white-space: nowrap;
   }
   button:hover, .btn:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .4; cursor: not-allowed; filter: none; }
   .btn.ghost { background: transparent; border-color: var(--line); color: var(--text); }
   .status { min-height: 22px; margin: 14px 2px 6px; color: var(--dim); font-size: 13px; }
   ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  
+  /* 修复超长歌名撑破布局的问题 */
   .result {
     display: flex; justify-content: space-between; align-items: center; gap: 12px;
     padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px;
-    background: var(--card); cursor: pointer;
+    background: var(--card); cursor: pointer; min-width: 0;
   }
   .result:hover { border-color: var(--brand); }
-  .result b { font-weight: 600; margin-right: 10px; }
+  .result .info { 
+    flex: 1; min-width: 0; display: flex; align-items: baseline; overflow: hidden; white-space: nowrap; 
+  }
+  .result .info b { 
+    font-weight: 600; margin-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; 
+  }
+  .result .info .artist { 
+    color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; 
+  }
+  .result .right { display: flex; align-items: center; gap: 10px; flex: none; }
+  .result .right .album { 
+    max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 13px;
+  }
+  
+  .copy {
+    flex: none; padding: 4px 10px; font-size: 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: transparent; color: var(--dim);
+  }
+  .copy:hover { color: var(--text); border-color: var(--brand); filter: none; }
   .dim { color: var(--dim); font-size: 13px; }
+  
+  /* 翻页悬浮条 */
+  .pager {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 12px;
+    background: rgba(20, 27, 47, 0.85); backdrop-filter: blur(8px);
+    padding: 8px 16px; border: 1px solid var(--line); border-radius: 20px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4); z-index: 100;
+  }
+  .pager button { padding: 6px 14px; font-size: 13px; }
+  
   section { margin-top: 28px; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
   .track { display: flex; gap: 16px; align-items: flex-start; }
   #cover { width: 120px; height: 120px; border-radius: 12px; object-fit: cover; background: #1d2440; flex: none; }
@@ -340,54 +376,54 @@ var PAGE = `<!doctype html>
   .meta h2 { margin: 0 0 4px; font-size: 20px; }
   .meta p { margin: 0 0 4px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-  .actions .btn { padding: 8px 14px; font-size: 13px; }
-  .hint { margin: 10px 0 0; font-size: 12px; }
+  .actions .btn, .actions button { padding: 8px 14px; font-size: 13px; }
   audio { width: 100%; margin: 16px 0 8px; }
   .lyrics {
     max-height: 46vh; overflow: auto; margin: 0; padding: 12px 14px;
     border-radius: 10px; background: #0e1428; color: #cbd6ea;
     font: 13px/1.8 ui-monospace, Consolas, "Courier New", monospace; white-space: pre-wrap; word-break: break-word;
   }
-  footer { margin-top: 28px; color: var(--dim); font-size: 12px; text-align: center; }
   a { color: var(--brand); }
 </style>
 </head>
 <body>
 <main>
-  <h1>Hi\u6B4C\u66F2</h1>
-  <p class="sub">Cloudflare Workers \u7248 \xB7 \u641C\u7D22 / \u6B4C\u8BCD / \u8BD5\u542C / \u4E0B\u8F7D \xB7 \u6570\u636E\u6765\u6E90 higequ.com</p>
+  <h1>音乐</h1>
 
   <form id="search-form" autocomplete="off">
-    <input id="q" placeholder="\u8F93\u5165\u6B4C\u540D\u6216\u6B4C\u624B\uFF0C\u4F8B\u5982\uFF1A\u6674\u5929" required>
-    <button type="submit">\u641C\u7D22</button>
+    <input id="q" placeholder="搜索歌曲或歌手" required>
+    <button type="submit">搜索</button>
   </form>
 
   <div id="status" class="status"></div>
   <ul id="results"></ul>
 
+  <!-- 翻页固定在底部 -->
+  <nav id="pager" class="pager" hidden>
+    <button type="button" id="prev" class="btn ghost">上一页</button>
+    <span id="pageinfo" class="dim"></span>
+    <button type="button" id="next" class="btn ghost">下一页</button>
+  </nav>
+
   <section id="player" hidden>
     <div class="track">
-      <img id="cover" alt="\u4E13\u8F91\u5C01\u9762" referrerpolicy="no-referrer">
+      <img id="cover" alt="封面" referrerpolicy="no-referrer">
       <div class="meta">
-        <h2 id="title">\u2014</h2>
+        <h2 id="title">—</h2>
         <p id="artist" class="dim"></p>
         <p id="album" class="dim"></p>
         <div class="actions">
-          <a id="dl-mp3" class="btn" href="#">\u4E0B\u8F7D\u97F3\u9891\uFF08\u6539\u540D\uFF09</a>
-          <a id="direct-mp3" class="btn ghost" href="#" target="_blank" rel="noreferrer noopener">\u76F4\u94FE\uFF08\u6700\u5FEB\uFF09</a>
-          <a id="dl-lrc" class="btn ghost" href="#">\u4E0B\u8F7D\u6B4C\u8BCD .lrc</a>
-          <a id="open-json" class="btn ghost" href="#" target="_blank" rel="noreferrer">JSON</a>
+          <a id="dl-mp3" class="btn" href="#">下载音频</a>
+          <a id="direct-mp3" class="btn ghost" href="#" target="_blank" rel="noreferrer noopener">直链</a>
+          <a id="dl-lrc" class="btn ghost" href="#">下载歌词</a>
+          <button type="button" id="copy-name" class="btn ghost">复制歌名</button>
+          <button type="button" id="copy-lrc" class="btn ghost">复制歌词</button>
         </div>
-        <p class="dim hint">\u8BD5\u542C\u76F4\u8FDE CDN\uFF1B\u4E0B\u8F7D\u7ECF Worker \u6539\u540D\uFF08\u591A\u4E00\u8DF3\uFF09\uFF0C\u8FFD\u6C42\u901F\u5EA6\u5C31\u7528\u300C\u76F4\u94FE\u300D\u3002</p>
       </div>
     </div>
     <audio id="audio" controls preload="none"></audio>
     <pre id="lyrics" class="lyrics"></pre>
   </section>
-
-  <footer>
-    \u63A5\u53E3\uFF1A/api/search \xB7 /api/song/:rid \xB7 /api/lyrics/:rid \xB7 /api/audio/:rid
-  </footer>
 </main>
 
 <script>
@@ -399,6 +435,17 @@ var PAGE = `<!doctype html>
   var playerEl = document.getElementById('player');
   var lyricsEl = document.getElementById('lyrics');
   var audioEl = document.getElementById('audio');
+  var pagerEl = document.getElementById('pager');
+  var prevBtn = document.getElementById('prev');
+  var nextBtn = document.getElementById('next');
+  var pageInfo = document.getElementById('pageinfo');
+  var copyNameBtn = document.getElementById('copy-name');
+  var copyLrcBtn = document.getElementById('copy-lrc');
+
+  var currentTrack = null;
+  var keyword = '';
+  var page = 1;
+  var totalPages = 0;
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -408,67 +455,149 @@ var PAGE = `<!doctype html>
 
   function setStatus(text) { statusEl.textContent = text || ''; }
 
-  async function doSearch(keyword, page) {
-    setStatus('\u641C\u7D22\u4E2D\u2026');
+  function flash(btn, text) {
+    if (btn.__timer) clearTimeout(btn.__timer);
+    if (!btn.__label) btn.__label = btn.textContent;
+    btn.textContent = text;
+    btn.__timer = setTimeout(function () { btn.textContent = btn.__label; }, 1200);
+  }
+
+  function copyText(text) {
+    return new Promise(function (resolve) {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () { resolve(true); }, function () { resolve(false); });
+        return;
+      }
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        resolve(ok);
+      } catch (err) {
+        resolve(false);
+      }
+    });
+  }
+
+  function updatePager() {
+    if (!totalPages || totalPages <= 1) { pagerEl.hidden = true; return; }
+    pagerEl.hidden = false;
+    pageInfo.textContent = page + ' / ' + totalPages;
+    prevBtn.disabled = page <= 1;
+    nextBtn.disabled = page >= totalPages;
+  }
+
+  async function doSearch(q, p) {
+    keyword = q;
+    page = Math.max(1, Number(p) || 1);
+    history.replaceState(null, '', '?q=' + encodeURIComponent(keyword) + (page > 1 ? '&page=' + page : ''));
+    setStatus('搜索中…');
     resultsEl.innerHTML = '';
+    pagerEl.hidden = true;
     try {
-      var res = await fetch('/api/search?q=' + encodeURIComponent(keyword) + '&page=' + (page || 1));
+      var res = await fetch('/api/search?q=' + encodeURIComponent(q) + '&page=' + page);
       var data = await res.json();
-      if (!res.ok) throw new Error(data.error ? data.error.message : '\u641C\u7D22\u5931\u8D25');
-      if (!data.results || !data.results.length) { setStatus('\u6CA1\u6709\u627E\u5230\u7ED3\u679C'); return; }
-      setStatus('\u5171 ' + data.totalPages + ' \u9875 \xB7 \u672C\u9875 ' + data.results.length + ' \u9996');
+      if (!res.ok) throw new Error(data.error ? data.error.message : '搜索失败');
+      totalPages = Number(data.totalPages) || 0;
+      if (!data.results || !data.results.length) {
+        setStatus('没有找到结果');
+        updatePager();
+        return;
+      }
+      setStatus('共 ' + data.count + ' 首');
+      
+      // 调整了 HTML 结构，使截断生效
       resultsEl.innerHTML = data.results.map(function (item) {
+        var label = [item.title, item.artist].filter(Boolean).join(' - ');
         return '<li class="result" data-rid="' + esc(item.rid) + '">' +
-          '<span><b>' + esc(item.title) + '</b><span class="dim">' + esc(item.artist) + '</span></span>' +
-          '<span class="dim">' + esc(item.album) + '</span></li>';
+          '<span class="info"><b>' + esc(item.title) + '</b><span class="artist">' + esc(item.artist) + '</span></span>' +
+          '<span class="right">' +
+            '<span class="album">' + esc(item.album) + '</span>' +
+            '<button type="button" class="copy" data-copy="' + esc(label) + '">复制</button>' +
+          '</span></li>';
       }).join('');
+      updatePager();
     } catch (err) {
-      setStatus('\u51FA\u9519\u4E86\uFF1A' + err.message);
+      setStatus('出错：' + err.message);
     }
   }
 
   async function loadTrack(rid) {
     playerEl.hidden = false;
-    lyricsEl.textContent = '\u52A0\u8F7D\u4E2D\u2026';
+    lyricsEl.textContent = '加载中…';
     try {
       var res = await fetch('/api/song/' + rid);
       var track = await res.json();
-      if (!res.ok) throw new Error(track.error ? track.error.message : '\u52A0\u8F7D\u5931\u8D25');
+      if (!res.ok) throw new Error(track.error ? track.error.message : '加载失败');
+      currentTrack = track;
       document.getElementById('cover').src = track.cover || '';
-      document.getElementById('title').textContent = track.title || '\u672A\u77E5\u6B4C\u66F2';
+      document.getElementById('title').textContent = track.title || '未知歌曲';
       document.getElementById('artist').textContent = track.artist || '';
       document.getElementById('album').textContent = track.album || '';
-      lyricsEl.textContent = track.lrc || '\u6682\u65E0\u6B4C\u8BCD';
+      lyricsEl.textContent = track.lrc || '暂无歌词';
       document.getElementById('dl-lrc').href = '/api/lyrics/' + rid + '?download=1';
-      // \u4E0B\u8F7D\u8D70\u6539\u540D\u63A5\u53E3\uFF1AWorker \u6D41\u5F0F\u900F\u4F20\u5E76\u8BBE\u7F6E\u300C\u6B4C\u540D - \u6B4C\u624B.mp3\u300D
       document.getElementById('dl-mp3').href = '/api/download/' + rid;
-      // \u4E0D\u60F3\u591A\u4E00\u8DF3\u5C31\u76F4\u63A5\u7528 CDN \u76F4\u94FE\uFF08\u6587\u4EF6\u540D\u7531 CDN \u51B3\u5B9A\uFF09
       document.getElementById('direct-mp3').href = track.audioUrl || '/api/audio/' + rid;
-      document.getElementById('open-json').href = '/api/song/' + rid;
-      // \u64AD\u653E\u76F4\u63A5\u628A audio \u6307\u5411 CDN \u76F4\u94FE\uFF0C\u7701\u6389\u4E00\u6B21 302 \u5F80\u8FD4\uFF1BRange \u7531 CDN \u539F\u751F\u652F\u6301
       audioEl.src = track.audioUrl || '/api/audio/' + rid;
       playerEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
-      lyricsEl.textContent = '\u51FA\u9519\u4E86\uFF1A' + err.message;
+      lyricsEl.textContent = '出错了：' + err.message;
     }
   }
 
   form.addEventListener('submit', function (event) {
     event.preventDefault();
-    var keyword = input.value.trim();
-    if (!keyword) return;
-    history.replaceState(null, '', '?q=' + encodeURIComponent(keyword));
-    doSearch(keyword, 1);
+    var q = input.value.trim();
+    if (!q) return;
+    doSearch(q, 1);
   });
 
   resultsEl.addEventListener('click', function (event) {
+    var copyBtn = event.target.closest('.copy');
+    if (copyBtn) {
+      event.stopPropagation();
+      copyText(copyBtn.getAttribute('data-copy') || '').then(function (ok) {
+        copyBtn.textContent = ok ? '已复制' : '失败';
+        setTimeout(function () { copyBtn.textContent = '复制'; }, 1200);
+      });
+      return;
+    }
     var row = event.target.closest('.result');
     if (!row) return;
     loadTrack(row.getAttribute('data-rid'));
   });
 
-  var preset = new URLSearchParams(location.search).get('q');
-  if (preset) { input.value = preset; doSearch(preset, 1); }
+  prevBtn.addEventListener('click', function () {
+    if (page > 1) doSearch(keyword, page - 1);
+  });
+
+  nextBtn.addEventListener('click', function () {
+    if (totalPages && page < totalPages) doSearch(keyword, page + 1);
+  });
+
+  copyNameBtn.addEventListener('click', function () {
+    if (!currentTrack) return;
+    var name = [currentTrack.title, currentTrack.artist].filter(Boolean).join(' - ') || '未命名';
+    copyText(name).then(function (ok) { flash(copyNameBtn, ok ? '已复制' : '失败'); });
+  });
+
+  copyLrcBtn.addEventListener('click', function () {
+    if (!currentTrack) return;
+    copyText(currentTrack.lrc || '').then(function (ok) { flash(copyLrcBtn, ok ? '已复制' : '失败'); });
+  });
+
+  var params = new URLSearchParams(location.search);
+  var preset = params.get('q');
+  if (preset) {
+    input.value = preset;
+    doSearch(preset, parseInt(params.get('page'), 10) || 1);
+  }
 })();
 <\/script>
 </body>
@@ -487,11 +616,11 @@ var CORS_HEADERS = {
   "access-control-expose-headers": "content-range, content-length, accept-ranges, content-disposition"
 };
 var API_ROUTES = [
-  "GET /api/search?q=\u6674\u5929&page=1",
+  "GET /api/search?q=晴天&page=1",
   "GET /api/song/228908",
   "GET /api/lyrics/228908[?download=1]",
   "GET /api/audio/228908",
-  "GET /api/download/228908[?filename=\u81EA\u5B9A\u4E49\u540D\u5B57]"
+  "GET /api/download/228908[?filename=自定义名字]"
 ];
 var SEARCH_TTL_MS = 5 * 6e4;
 var SONG_TTL_MS = 10 * 6e4;
@@ -543,8 +672,8 @@ function getTrack(rid, noCache) {
 __name(getTrack, "getTrack");
 async function handleSearch(url) {
   const query = (url.searchParams.get("q") ?? url.searchParams.get("keyword") ?? "").trim();
-  if (!query) return fail(400, "\u7F3A\u5C11\u67E5\u8BE2\u53C2\u6570 q\uFF0C\u4F8B\u5982 /api/search?q=\u6674\u5929");
-  if (query.length > 100) return fail(400, "\u67E5\u8BE2\u5173\u952E\u8BCD\u592A\u957F\u4E86\uFF08\u6700\u591A 100 \u4E2A\u5B57\u7B26\uFF09");
+  if (!query) return fail(400, "缺少查询参数 q，例如 /api/search?q=晴天");
+  if (query.length > 100) return fail(400, "查询关键词太长了（最多 100 个字符）");
   const page = clampPage(url.searchParams.get("page"));
   const data = await memoize(`search:${query}:${page}`, SEARCH_TTL_MS, () => searchTracks(query, page));
   return json(
@@ -576,12 +705,11 @@ async function handleLyrics(url, rid) {
 __name(handleLyrics, "handleLyrics");
 async function handleAudio(url, rid) {
   const track = await getTrack(rid, url.searchParams.get("nocache") === "1");
-  if (!track.audioUrl) return fail(404, "\u8FD9\u9996\u6B4C\u66F2\u6CA1\u6709\u53EF\u7528\u7684\u97F3\u9891\u5730\u5740");
+  if (!track.audioUrl) return fail(404, "这首歌曲没有可用的音频地址");
   return new Response(null, {
     status: 302,
     headers: {
       location: track.audioUrl,
-      // 直链带时效签名，不能被缓存复用
       "cache-control": "no-store",
       "access-control-allow-origin": "*"
     }
@@ -590,10 +718,16 @@ async function handleAudio(url, rid) {
 __name(handleAudio, "handleAudio");
 async function handleDownload(request, url, rid) {
   const track = await getTrack(rid, url.searchParams.get("nocache") === "1");
-  if (!track.audioUrl) return fail(404, "\u8FD9\u9996\u6B4C\u66F2\u6CA1\u6709\u53EF\u7528\u7684\u97F3\u9891\u5730\u5740");
+  if (!track.audioUrl) return fail(404, "这首歌曲没有可用的音频地址");
   const extension = audioExtension(track.audioUrl);
   const override = url.searchParams.get("filename")?.trim().replace(/\.[a-z0-9]{2,5}$/i, "");
-  const display = (override ? safeFilename(override) : musicFilename(track.title, track.artist)) + extension;
+  let display = (override ? safeFilename(override) : musicFilename(track.title, track.artist)) + extension;
+  
+  // 进一步防止过长导致请求头超限报错
+  if (display.length > 100) {
+    display = display.slice(0, 95) + extension;
+  }
+  
   const upstreamHeaders = {
     "user-agent": BROWSER_HEADERS["user-agent"],
     referer: `${BASE_URL}/`,
@@ -603,7 +737,7 @@ async function handleDownload(request, url, rid) {
   if (range) upstreamHeaders.range = range;
   const upstream = await fetch(track.audioUrl, { headers: upstreamHeaders, redirect: "follow" });
   if (!upstream.ok && upstream.status !== 206) {
-    return fail(502, `\u97F3\u9891\u6E90\u8FD4\u56DE HTTP ${upstream.status}`, { audioUrl: track.audioUrl });
+    return fail(502, `音频源返回 HTTP ${upstream.status}`, { audioUrl: track.audioUrl });
   }
   const headers = new Headers();
   for (const name of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {
@@ -624,7 +758,7 @@ var index_default = {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
     if (request.method !== "GET") {
-      return fail(405, "\u53EA\u652F\u6301 GET \u8BF7\u6C42", { allow: "GET, OPTIONS" });
+      return fail(405, "只支持 GET 请求", { allow: "GET, OPTIONS" });
     }
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -642,33 +776,34 @@ var index_default = {
       if (path === "/api/search") return await handleSearch(url);
       const song = path.match(/^\/api\/song\/([^/]+)$/);
       if (song) {
-        if (!isRid(song[1])) return fail(400, "rid \u5FC5\u987B\u662F\u6570\u5B57\uFF0C\u4F8B\u5982 /api/song/228908");
+        if (!isRid(song[1])) return fail(400, "rid 必须是数字，例如 /api/song/228908");
         return await handleSong(url, song[1]);
       }
       const lyrics = path.match(/^\/api\/lyrics\/([^/]+)$/);
       if (lyrics) {
-        if (!isRid(lyrics[1])) return fail(400, "rid \u5FC5\u987B\u662F\u6570\u5B57\uFF0C\u4F8B\u5982 /api/lyrics/228908");
+        if (!isRid(lyrics[1])) return fail(400, "rid 必须是数字，例如 /api/lyrics/228908");
         return await handleLyrics(url, lyrics[1]);
       }
       const audio = path.match(/^\/api\/audio\/([^/]+)$/);
       if (audio) {
-        if (!isRid(audio[1])) return fail(400, "rid \u5FC5\u987B\u662F\u6570\u5B57\uFF0C\u4F8B\u5982 /api/audio/228908");
+        if (!isRid(audio[1])) return fail(400, "rid 必须是数字，例如 /api/audio/228908");
         return await handleAudio(url, audio[1]);
       }
       const download = path.match(/^\/api\/download\/([^/]+)$/);
       if (download) {
-        if (!isRid(download[1])) return fail(400, "rid \u5FC5\u987B\u662F\u6570\u5B57\uFF0C\u4F8B\u5982 /api/download/228908");
+        if (!isRid(download[1])) return fail(400, "rid 必须是数字，例如 /api/download/228908");
         return await handleDownload(request, url, download[1]);
       }
-      return fail(404, `\u6CA1\u6709\u8FD9\u4E2A\u8DEF\u7531\uFF1A${path}`, { routes: API_ROUTES });
+      return fail(404, `没有这个路由：${path}`, { routes: API_ROUTES });
     } catch (error) {
       if (error instanceof UpstreamError) return fail(error.status, error.message);
       const message = error instanceof Error ? error.message : String(error);
-      return fail(500, `\u5185\u90E8\u9519\u8BEF\uFF1A${message}`);
+      return fail(500, `内部错误：${message}`);
     }
   }
 };
+__name(index_default, "index_default");
+
 export {
   index_default as default
 };
-//# sourceMappingURL=index.js.map
