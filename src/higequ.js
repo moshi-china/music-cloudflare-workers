@@ -110,7 +110,7 @@ export async function parseTrackMeta(rid, html) {
 
   const encoded = html.match(/encodedUrl\s*=\s*["']([^"']+)["']/i)?.[1] ?? null;
   const audioUrl = encoded ? decodeBase64Url(encoded) : null;
-  const meta = { title, artist: "", album: "" };
+  const meta = { title, artist, album };
 
   return {
     rid, title: meta.title, artist: meta.artist, album: meta.album, cover, audioUrl,
