@@ -28,7 +28,7 @@ export class UpstreamError extends Error {
   }
 }
 
-export async function fetchHtml(url, referer, timeoutMs = 2e4) {
+export async function fetchHtml(url, referer, timeoutMs = 20000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -88,9 +88,17 @@ export async function parseSearchPage(html) {
   return { results, totalPages };
 }
 
-/* ---------- 原始成功版本的 JSON-LD 解析（恢复回来） ---------- */
+/* ---------- 工具：JSON-LD 数组兼容与 HTML 解码 ---------- */
 
-// 放在 higequ.js 顶部
+function decodeHtmlEntities(text) {
+  return String(text || "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
 function pickName(value) {
   if (!value) return undefined;
   if (typeof value === "string") return value;
@@ -116,40 +124,8 @@ function readJsonLd(html) {
     if (!recording) return {};
     return {
       title: typeof recording["name"] === "string" ? recording["name"] : undefined,
-      // 用 pickName 兼容数组和对象的情况
       artist: pickName(recording["byArtist"]),
-      album: pickName(recording["inAlbum"])
-    };
-  } catch {
-    return {};
-  }
-}
-
-function decodeHtmlEntities(text) {
-  return text
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-}
-
-function readJsonLd(html) {
-  const match = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i);
-  if (!match) return {};
-  try {
-    const data = JSON.parse(match[1]);
-    const root = data;
-    const graph = Array.isArray(root?.["@graph"]) ? root["@graph"] : [];
-    const candidates = graph.length ? graph : root ? [root] : [];
-    const recording = candidates.find((node) => node?.["@type"] === "MusicRecording");
-    if (!recording) return {};
-    const byArtist = recording["byArtist"];
-    const inAlbum = recording["inAlbum"];
-    return {
-      title: typeof recording["name"] === "string" ? recording["name"] : undefined,
-      artist: typeof byArtist?.["name"] === "string" ? byArtist["name"] : undefined,
-      album: typeof inAlbum?.["name"] === "string" ? inAlbum["name"] : undefined
+      album: pickName(recording["inAlbum"]) // 播放页没这个字段，大概率是 undefined
     };
   } catch {
     return {};
@@ -165,6 +141,8 @@ function titleFromOgTitle(html) {
     .trim();
   return title || null;
 }
+
+/* ---------- 歌曲详情解析 ---------- */
 
 export async function parseTrackMeta(rid, html) {
   let cover = null;
@@ -196,7 +174,6 @@ export async function parseTrackMeta(rid, html) {
 
   await rewriter.transform(new Response(html)).text();
 
-  // ← 关键：恢复用 JSON-LD 取 artist / album
   const jsonLd = readJsonLd(html);
   const meta = {
     title: jsonLd.title ?? titleFromOgTitle(html) ?? "",
